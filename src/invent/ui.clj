@@ -133,6 +133,7 @@
       [:footer.bar
        [:div.actions
         [:button.big {:type "button" "data-on:click" "@get('/items/new-row')"} "ADD ITEM"]
+        [:div.spacer]
         [:input.search {:type "search" :placeholder "SEARCH..."
                         "data-bind:q" ""
                         "data-on:input__debounce.300ms" "@get('/items')"}]
