@@ -8,5 +8,5 @@
     :db/cardinality :db.cardinality/one}
    {:db/ident :item/quantity
     :db/doc "Item quantity"
-    :db/valueType :db.type/number
+    :db/valueType :db.type/long
     :db/cardinality :db.cardinality/one}])

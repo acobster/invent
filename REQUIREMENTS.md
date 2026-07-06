@@ -5,7 +5,6 @@ These are the requirements for a personal/family inventory tracking web app writ
 - Runtime: run Docker in production, invoking `java ...` on the compiled jar in the CMD
 - Database: use Datahike (https://github.com/replikativ/datahike) on a JDBC/SQLite backend
 - Server: Use JVM Clojure on the backend.
-- Architecture: Render plain HTML on the server using Hiccup. Use Datastar (https://data-star.dev/) SPARINGLY for progressively enhanced UI interactions. Do not use React or any other client-side rendering library. Avoid JavaScript and ClojureScript. Use plain CSS, no pre-processor.
 - Testing: We won't be writing tests for the first phase of this project, as they mostly slow iteration. When we get to tests, use plain clojure.test unit tests for important functions.
 
 ## UI
@@ -25,15 +24,15 @@ Sambal chili sauce  [-][ 2 ][+]  [x]
 LOW | OUT OF STOCK | COPY LIST
 ```
 
-The main section of the UI is a table listing what the user has and their quantities. Each ITEM NAME cell is a text input.
+The main section of the UI is a table listing what the user has and their quantities. Each ITEM NAME cell is a text input. Items are sorted alphabetically by ITEM NAME.
 
-Each number in the QUANTITY column appears in a form input. These are type=numeric, min=0, with increment and decrement buttons on either side. The x deletes the row (confirm before deleting).
+Each number in the QUANTITY column appears in a form input. These are type=number, step=1, min=0, with increment and decrement buttons on either side. The x deletes the row (confirm before deleting).
 
-The ADD ITEM button adds a row for the user to fill in. Entering text in the SEARCH input immediately begins filtering by Levenshtein distance from ITEM NAME (debounce by 300ms).
+The ADD ITEM button adds a row for the user to fill in. Entering text in the SEARCH input immediately begins filtering by exact substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms.
 
 LOW filters down to items with QUANTITY of 1 or less. OUT OF STOCK filters down to items with QUANTITY 0.
 
-COPY LIST copies the current list of items (accounting for any applied filters) to the clipboard as plain text. Only ITEM NAME values are copied, with each name on its own line.
+COPY LIST shows a textarea in a model with the current list of items (accounting for any applied filters) as its content. Only ITEM NAME values are present, with each name on its own line. The textarea is a workaround for the lack of Clipboard API in a non-secure context.
 
 ## DB schema
 
@@ -43,3 +42,18 @@ See src/invent/schema.cljc. The base schema is extremely simple. An ITEM has a N
 
 We don't need to worry about authentication here as this is a low-stakes application that will only run on a local home network. Do sensible validation on user input and take precautions to prevent privilege escalation and other reasonable measures.
 
+The container will be run as non-root, with no shell-outs. Datahike is already resilient against SQL injection since it doesn't use strings.
+
+## Architecture
+
+Render plain HTML on the server using Hiccup. Use Datastar (https://data-star.dev/) SPARINGLY for progressively enhanced UI interactions.
+
+Do not use React or any other client-side rendering library. Keep JavaScript light. Avoid dependencies and do not use ClojureScript. Use plain CSS, no pre-processor.
+
+Use the following JVM libraries:
+- Hiccup for rendering
+- Compojure for routing (lighter than Reitit)
+- replikativ/konserve-jdbc (newer, drop-in replacement for datahike-jdbc)
+- xerial/sqlite-jdbc (lets Datahike/JDBC talk to SQLite)
+
+All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur.
