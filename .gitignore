@@ -1,1 +1,4 @@
 .nrepl-port
+.cpcache/
+target/
+data/
