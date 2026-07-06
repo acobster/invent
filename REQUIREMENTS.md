@@ -85,7 +85,7 @@ Use the following JVM libraries:
 
 All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur. Don't worry about concurrent users.
 
-Names should be unique (enforced for case-sensitive at the db level, case-sensitive at application level). When uniqueness is violated, render an inline error with the row highlighted. For all other failures, show a general "unexpected error" message near the top of the screen.
+Names should be unique (enforced for case-sensitive at the db level, case-insensitive at application level). When uniqueness is violated, render an inline error with the row highlighted. For all other failures, show a general "unexpected error" message near the top of the screen.
 
 ## Deployment
 
