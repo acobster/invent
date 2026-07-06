@@ -27,6 +27,11 @@
       (d/transact c {:tx-data schema/base})
       (reset! conn c))))
 
+(defn release! []
+  (when-let [c @conn]
+    (d/release c)
+    (reset! conn nil)))
+
 (defn items
   "All items as {:id :name :quantity}, sorted alphabetically by name."
   []
