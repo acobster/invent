@@ -24,19 +24,42 @@ Sambal chili sauce  [-][ 2 ][+]  [x]
 LOW | OUT OF STOCK | COPY LIST
 ```
 
-The main section of the UI is a table listing what the user has and their quantities. Each ITEM NAME cell is a text input. Items are sorted alphabetically by ITEM NAME.
+The main section of the UI is a table listing what the user has and their quantities. Each ITEM NAME cell is a text input. Items are sorted alphabetically by ITEM NAME. Names should be unique (enforced at the db and application level).
 
 Each number in the QUANTITY column appears in a form input. These are type=number, step=1, min=0, with increment and decrement buttons on either side. The x deletes the row (confirm before deleting).
 
-The ADD ITEM button adds a row for the user to fill in. Entering text in the SEARCH input immediately begins filtering by exact substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms.
+The ADD ITEM button adds a row for the user to fill in. Entering text in the SEARCH input immediately begins filtering by case-insensitive substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms.
 
-LOW filters down to items with QUANTITY of 1 or less. OUT OF STOCK filters down to items with QUANTITY 0.
+LOW filters down to items with QUANTITY of 1 or less. OUT OF STOCK filters down to items with QUANTITY 0. Filtering down to zero items looks like:
 
-COPY LIST shows a textarea in a model with the current list of items (accounting for any applied filters) as its content. Only ITEM NAME values are present, with each name on its own line. The textarea is a workaround for the lack of Clipboard API in a non-secure context.
+```
+no items found matching "salsa"
+
+
+
+
+[ ADD ITEM ] [ salsa ]
+
+LOW | OUT OF STOCK | COPY LIST
+```
+
+Note that the action buttons/filters stick to the bottom. When active, LOW and OUT OF STOCK filters should be dotted-underlined. When either filter is active, clicking it again undoes it.
+
+COPY LIST shows a textarea in a modal with the current list of items (accounting for any applied filters) as its content. Only ITEM NAME values are present, with each name on its own line. The textarea is a workaround for the lack of Clipboard API in a non-secure context. The modal will look like this (note the CLOSE button):
+
+```
+LIST             [ CLOSE ]
+
++------------------------+
+| Pinto beans            |
+| Black beans            |
+| Sambal                 |
++------------------------+
+```
 
 ## DB schema
 
-See src/invent/schema.cljc. The base schema is extremely simple. An ITEM has a Name and a Quantity. That's it.
+See src/invent/schema.clj. The base schema is extremely simple. An ITEM has a Name and a Quantity. That's it.
 
 ## Security
 
@@ -51,9 +74,15 @@ Render plain HTML on the server using Hiccup. Use Datastar (https://data-star.de
 Do not use React or any other client-side rendering library. Keep JavaScript light. Avoid dependencies and do not use ClojureScript. Use plain CSS, no pre-processor.
 
 Use the following JVM libraries:
+- http-kit
 - Hiccup for rendering
 - Compojure for routing (lighter than Reitit)
 - replikativ/konserve-jdbc (newer, drop-in replacement for datahike-jdbc)
 - xerial/sqlite-jdbc (lets Datahike/JDBC talk to SQLite)
+- Datastar Clojure SDK
 
-All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur.
+All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur. Don't worry about concurrent users.
+
+## Deployment
+
+Run as a non-root Docker container. The SQLite will need a persistent volume mounted at launch time.
