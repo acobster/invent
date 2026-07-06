@@ -19,7 +19,7 @@ Pinto beans         [-][ 3 ][+]  [x]
 Black beans         [-][ 1 ][+]  [x]
 Sambal chili sauce  [-][ 2 ][+]  [x]
 
-[ ADD ITEM ] [ SEARCH... ]
+[ ADD ITEM ] [ SEARCH... ] [x]
 
 LOW | OUT OF STOCK | COPY LIST
 ```
@@ -30,13 +30,14 @@ Each number in the QUANTITY column appears in a form input. These are type=numbe
 
 The ADD ITEM button adds a row at the top for the user to fill in. The new items saves on blur with a default quantity of 1.
 
-Entering text in the SEARCH input immediately begins filtering by case-insensitive substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms.
+Entering text in the SEARCH input immediately begins filtering by case-insensitive substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms. The [x] button to the right of the SEARCH box clears the search term.
 
 LOW filters down to items with QUANTITY of 1 or less. OUT OF STOCK filters down to items with QUANTITY 0. Filtering down to zero items looks like:
 
 ```
 no items found matching "salsa"
 
+[ CLEAR FILTERS ]
 
 
 
@@ -45,7 +46,7 @@ no items found matching "salsa"
 LOW | OUT OF STOCK | COPY LIST
 ```
 
-Note that the action buttons/filters stick to the bottom. When active, LOW and OUT OF STOCK filters should be dotted-underlined. When either filter is active, clicking it again undoes it. The two filters are exclusive; when one is selected, the other is deactivate if active.
+Note that the action buttons/filters stick to the bottom. When active, LOW and OUT OF STOCK filters should be dotted-underlined. When either filter is active, clicking it again undoes it. The two filters are exclusive; when one is selected, the other is deactivate if active. CLEAR FILTERS does what it says.
 
 COPY LIST shows a textarea in a modal with the current list of items (accounting for any applied filters) as its content. Only ITEM NAME values are present, with each name on its own line. The textarea is a workaround for the lack of Clipboard API in a non-secure context. The modal will look like this (note the CLOSE button):
 
@@ -83,7 +84,7 @@ Use the following JVM libraries:
 - xerial/sqlite-jdbc (lets Datahike/JDBC talk to SQLite)
 - Datastar Clojure SDK
 
-All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur. Don't worry about concurrent users.
+All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur and on Enter. Don't worry about concurrent users.
 
 Names should be unique (enforced for case-sensitive at the db level, case-insensitive at application level). When uniqueness is violated, render an inline error with the row highlighted. For all other failures, show a general "unexpected error" message near the top of the screen.
 

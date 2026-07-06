@@ -27,7 +27,9 @@
                                                         name-signal name})}
                  error (assoc :class "error"))
       [:input.name (-> {:type "text" :value name
-                        "data-on:change" (format "@patch('/items/%d/name')" id)}
+                        "data-on:change" (format "@patch('/items/%d/name')" id)
+                        ;; blur commits the value -> change fires -> PATCH
+                        "data-on:keydown" "evt.key === 'Enter' && el.blur()"}
                        (assoc (str "data-bind:" name-signal) ""))]
       [:div.qty-controls
        [:button.step {:type "button" :aria-label "decrement"
@@ -46,7 +48,8 @@
   [:div.row {:id "new-row" "data-signals" "{newName: ''}"}
    [:input.name {:type "text" :placeholder "Item name" :autofocus true
                  "data-bind:new-name" ""
-                 "data-on:blur" "@post('/items')"}]
+                 "data-on:blur" "@post('/items')"
+                 "data-on:keydown" "evt.key === 'Enter' && el.blur()"}]
    [:div#new-row-error]])
 
 (defn new-row-error [msg]
@@ -55,16 +58,21 @@
 (defn items-region
   "The #items element: header, optional blank new-item row, item rows or
    an empty state. Patched wholesale by every mutation endpoint."
-  [items {:keys [q]} new-row?]
+  [items {:keys [q flt]} new-row?]
   [:div#items
    [:div.head [:span "ITEM NAME"] [:span "QUANTITY"]]
    (when new-row? (new-row))
    (if (seq items)
      (map row items)
      (when-not new-row?
-       [:div.empty (if (str/blank? q)
-                     "no items"
-                     (str "no items found matching \"" (str/trim q) "\""))]))])
+       [:div.empty
+        [:p (if (str/blank? q)
+              "no items"
+              (str "no items found matching \"" (str/trim q) "\""))]
+        (when-not (and (str/blank? q) (str/blank? flt))
+          [:button.big {:type "button"
+                        "data-on:click" "$q = ''; $flt = ''; @get('/items')"}
+           "CLEAR FILTERS"])]))])
 
 ;; --- Modal & flash ---
 
@@ -124,7 +132,9 @@
         [:button.big {:type "button" "data-on:click" "@get('/items/new-row')"} "ADD ITEM"]
         [:input.search {:type "search" :placeholder "SEARCH..."
                         "data-bind:q" ""
-                        "data-on:input__debounce.300ms" "@get('/items')"}]]
+                        "data-on:input__debounce.300ms" "@get('/items')"}]
+        [:button.clear-search {:type "button" :aria-label "clear search"
+                               "data-on:click" "$q = ''; @get('/items')"} "×"]]
        [:div.filters
         [:button.filter {:type "button"
                          "data-class:active" "$flt == 'low'"
