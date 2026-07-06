@@ -1,5 +1,6 @@
 (ns invent.main
-  (:require [integrant.core :as ig]
+  (:require [invent.logging] ; keep first: configures timbre before c3p0 loads
+            [integrant.core :as ig]
             [invent.db :as db]
             [invent.routes :as routes]
             [org.httpkit.server :as srv])
