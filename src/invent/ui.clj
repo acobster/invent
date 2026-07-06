@@ -46,8 +46,11 @@
 
 (defn new-row []
   [:div.row {:id "new-row" "data-signals" "{newName: ''}"}
-   [:input.name {:type "text" :placeholder "Item name" :autofocus true
+   ;; the autofocus attribute only applies at page load; data-effect runs
+   ;; when the patched-in element initializes, so it focuses on insertion
+   [:input.name {:type "text" :placeholder "Item name"
                  "data-bind:new-name" ""
+                 "data-effect" "el.focus()"
                  "data-on:blur" "@post('/items')"
                  "data-on:keydown" "evt.key === 'Enter' && el.blur()"}]
    [:div#new-row-error]])
