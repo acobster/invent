@@ -20,8 +20,9 @@
 
 (defmethod ig/init-key :invent/server [_ {:keys [port]}]
   (let [server (srv/run-server routes/app {:port port
+                                           :ip "0.0.0.0"
                                            :legacy-return-value? false})]
-    (println (str "invent listening on http://localhost:" port))
+    (println (str "listening on 0.0.0.0:" port))
     server))
 
 (defmethod ig/halt-key! :invent/server [_ server]
