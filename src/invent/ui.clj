@@ -132,7 +132,7 @@
       [:main (items-region items {} false)]
       [:footer.bar
        [:div.actions
-        [:button.big {:type "button" "data-on:click" "@get('/items/new-row')"} "ADD ITEM"]
+        [:button.big {:type "button" "data-on:click" "@get('/items/new-row')"} "ADD"]
         [:div.spacer]
         [:input.search {:type "search" :placeholder "SEARCH..."
                         "data-bind:q" ""
