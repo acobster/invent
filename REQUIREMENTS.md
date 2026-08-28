@@ -84,7 +84,9 @@ Use the following JVM libraries:
 - xerial/sqlite-jdbc (lets Datahike/JDBC talk to SQLite)
 - Datastar Clojure SDK
 
-All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur and on Enter. Don't worry about concurrent users.
+All edits are saved immediately (except deletions, which should await confirmation from the user). Increment/decrement QUANTITY does an optimistic PATCH to the server. Add does a POST. ITEM NAME saves (via PATCH) on blur and on Enter. Don't worry about concurrent writes.
+
+However, we do want to handle multiple concurrent clients *reading* data. We want to be able to make an update on one device and have it show up passively on any other devices. To that end, set up a SSE stream on page load so that clients receive updates in (more or less) real time. We don't need hard latency guarantees, we just need eventual consistency. The main use-case is multiple *devices* automatically showing the latest items; multiple *users* using the application, adding/filtering, etc. is not a high priority. The stream connection should survive app restarts, so when disconnected from the stream, clients should poll to try to reconnect.
 
 Names should be unique (enforced for case-sensitive at the db level, case-insensitive at application level). When uniqueness is violated, render an inline error with the row highlighted. For all other failures, show a general "unexpected error" message near the top of the screen.
 
