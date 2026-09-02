@@ -30,18 +30,13 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
 
 **Purpose**: Manage event broadcasting and client subscriptions
 
-#### Architecture Options:
+#### Architecture: Simple Agent-based Event Bus
 
-**Option A: Simple Agent-based Event Bus**
 ```clojure
 ;; Use an agent to maintain:
 ;; - subscriptions: #{sse-generators}
 ;; - last-tx-id: Long  (Datahike tracks transaction IDs)
 ```
-
-**Option B: Datahike Change Notifier** (Recommended)
-- Use Datahike's `watch` functionality if available
-- Or poll using transaction history
 
 #### Required Functions:
 ```clojure
@@ -91,7 +86,9 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
       (check-and-broadcast!))))
 ```
 
-**Recommendation**: Start with Approach B for simplicity and eventual consistency goals.
+**Recommendation**: Polling with periodic item re-query.
+- We can't hook into Datahike transactions directly
+- Instead, run a background task that periodically calls `(db/items)` and compares to the last known state
 
 #### Required Functions:
 ```clojure
@@ -311,10 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
 **Chosen**: Polling with configurable interval (500ms default)
 
 **Rationale**:
-- Simpler to implement initially
-- Datahike's watch API may not be stable or available
 - 500ms poll interval provides acceptable latency for this use case
-- Can upgrade to native watchers later if needed
 
 ### 2. Full vs Incremental Updates
 **Chosen**: Send full items list on every event
