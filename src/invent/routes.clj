@@ -4,6 +4,7 @@
             [compojure.core :refer [defroutes GET POST PATCH DELETE]]
             [compojure.route :as route]
             [invent.db :as db]
+            [invent.stream :as stream]
             [invent.ui :as ui]
             [ring.middleware.params :refer [wrap-params]]
             [starfederation.datastar.clojure.api :as d*]
@@ -54,6 +55,21 @@
     (ex-message t)))
 
 ;; --- Handlers ---
+
+(defn updates
+  "Long-lived SSE stream opened on page load. Stays open until the client
+   disconnects or the app shuts down. On (re)connect, send one _sync so the
+   client catches up on anything it missed while disconnected."
+  [req]
+  (d*hk/->sse-response
+   req
+   {d*hk/on-open
+    (fn [gen]
+      (stream/add-client! gen)
+      (d*/patch-signals! gen (stream/sync-signal)))
+    d*hk/on-close
+    (fn [gen & _]
+      (stream/remove-client! gen))}))
 
 (defn home [_req]
   {:status 200
@@ -134,6 +150,7 @@
 
 (defroutes routes
   (GET "/" req (home req))
+  (GET "/updates" req (updates req))
   (GET "/items" req (items-view req))
   (GET "/items/new-row" req (add-row req))
   (POST "/items" req (create-item req))

@@ -114,6 +114,34 @@
 
 (defn flash-closed [] [:div#flash])
 
+;; --- Live updates ---
+;; Two elements on purpose: datastar allows one in-flight fetch per element,
+;; so the /items refetch must not share an element with the held-open stream.
+
+(defn updates-stream
+  "Opens the /updates SSE stream on page load (data-init; datastar v1 has no
+   load event) and keeps reconnecting forever: mid-stream errors use datastar's
+   built-in retry/backoff; clean closes (app restart) and exhausted retries
+   re-open after a short delay, i.e. polling."
+  []
+  [:div#updates
+   {"data-init" "@get('/updates')"
+    "data-on:datastar-fetch"
+    (str "evt.detail.el === el"
+         " && ['finished', 'retries-failed'].includes(evt.detail.type)"
+         " && setTimeout(() => @get('/updates'), 2000)")}])
+
+(defn sync-listener
+  "Re-fetches this client's view (with its own q/flt signals) whenever the
+   server broadcasts a _sync signal patch; local signal changes don't carry
+   _sync so they never trigger a refetch. Also reloads the page when the
+   device wakes from sleep, since the stream may have died silently."
+  []
+  [:div#sync
+   {"data-on:datastar-signal-patch" "evt.detail._sync && @get('/items')"
+    "data-on:visibilitychange__window"
+    "document.visibilityState === 'visible' && window.location.reload()"}])
+
 ;; --- Page ---
 
 (defn page [items]
@@ -128,6 +156,8 @@
       [:link {:rel "stylesheet" :href "/css/style.css"}]
       [:script {:type "module" :src "/js/datastar.js"}]]
      [:body {"data-signals" "{q: '', flt: ''}"}
+      (updates-stream)
+      (sync-listener)
       (flash-closed)
       [:main (items-region items {} false)]
       [:footer.bar
