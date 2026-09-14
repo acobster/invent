@@ -15,9 +15,14 @@ html {
 
 body {
   margin: 0;
-  min-height: 100vh;
   display: flex;
   flex-direction: column;
+  justify-content: space-around;
+  /* full height so .bar's sticky bottom pins to the viewport edge; dvh (not
+     vh) so the mobile keyboard / URL bar shrinking the viewport shrinks the
+     body too instead of pushing content off the top */
+  min-height: 100vh;
+  min-height: 100dvh;
   background: #fff;
   color: #000;
 }

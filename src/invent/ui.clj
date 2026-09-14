@@ -147,7 +147,9 @@
     [:html {:lang "en"}
      [:head
       [:meta {:charset "utf-8"}]
-      [:meta {:name "viewport" :content "width=device-width"}]
+      ;; interactive-widget makes Chrome resize the layout viewport when the
+      ;; keyboard opens (Firefox default), keeping the bottom bar above it
+      [:meta {:name "viewport" :content "width=device-width, interactive-widget=resizes-content"}]
       [:title "Inventory"]
       [:link {:rel "stylesheet" :href (css-href)}]
       [:script {:type "module" :src "/js/datastar.js"}]]
