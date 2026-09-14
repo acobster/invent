@@ -1,5 +1,6 @@
 (ns invent.ui
   (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [hiccup2.core :as h]))
 
@@ -128,6 +129,17 @@
 
 ;; --- Page ---
 
+(defn- css-href
+  "Cache-busted stylesheet href: the query string is the file's mtime as a
+   unix timestamp, so clients re-fetch when it changes but cache otherwise.
+   Works from the filesystem in dev and from the jar entry in prod."
+  []
+  (let [t (try (-> (io/resource "public/css/style.css")
+                   .openConnection
+                   .getLastModified)
+               (catch Exception _ 0))]
+    (str "/css/style.css?" (quot t 1000))))
+
 (defn page [items]
   (str
    (h/html
@@ -137,7 +149,7 @@
       [:meta {:charset "utf-8"}]
       [:meta {:name "viewport" :content "width=device-width"}]
       [:title "Inventory"]
-      [:link {:rel "stylesheet" :href "/css/style.css"}]
+      [:link {:rel "stylesheet" :href (css-href)}]
       [:script {:type "module" :src "/js/datastar.js"}]]
      ;; cid identifies this page load so a mutation's broadcast can skip the
      ;; window that made it (it renders from its own response instead)
