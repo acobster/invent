@@ -44,6 +44,26 @@
                (catch Throwable _)))
         (finally (d*/close-sse! gen))))}))
 
+(defn- sse-events
+  "Long-lived notification stream. Subscribes for the life of the connection
+   and then stays open; everything after the hello is broadcast-driven.
+
+   Deliberately not built on `sse` above: that helper closes the generator in
+   a finally, which is right for request/response endpoints and fatal here.
+   Unsubscribing belongs in on-close, not a finally in on-open — on-open
+   returns as soon as the hello is sent."
+  [req]
+  (d*hk/->sse-response
+   req
+   {d*hk/on-open
+    (fn [gen]
+      (events/subscribe! gen)
+      (events/send-hello! gen))
+
+    d*hk/on-close
+    (fn [gen _status]
+      (events/unsubscribe! gen))}))
+
 (defn- parse-id [s]
   (try (Long/parseLong s)
        (catch Exception _ (throw (ex-info "Bad id" {:type :invalid})))))
@@ -77,7 +97,6 @@
              (patch-items! gen (view-opts sigs)) ; abandoned row: discard
              (try
                (db/create-item! name 1)
-               (events/broadcast-database-change!)
                (patch-items! gen (view-opts sigs))
                (catch Exception e
                  (if-let [msg (expected-error e)]
@@ -90,7 +109,6 @@
          (let [id (parse-id id)]
            (try
              (db/rename-item! id (get sigs (str "name" id)))
-             (events/broadcast-database-change!)
              (patch-items! gen (view-opts sigs))
              (catch Exception e
                (if-let [msg (expected-error e)]
@@ -104,7 +122,6 @@
          (let [id (parse-id id)]
            (try
              (db/set-quantity! id (get sigs (str "qty" id)))
-             (events/broadcast-database-change!)
              (catch Exception e
                (when-not (expected-error e) (throw e))))
            ;; re-render either way: reverts bad input, and hides rows that
@@ -122,7 +139,6 @@
   (sse req
        (fn [gen sigs]
          (db/delete-item! (parse-id id))
-         (events/broadcast-database-change!)
          (patch! gen (ui/modal-closed))
          (patch-items! gen (view-opts sigs)))))
 
@@ -139,6 +155,7 @@
 
 (defroutes routes
   (GET "/" req (home req))
+  (GET "/events" req (sse-events req))
   (GET "/items" req (items-view req))
   (GET "/items/new-row" req (add-row req))
   (POST "/items" req (create-item req))

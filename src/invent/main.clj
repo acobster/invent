@@ -7,11 +7,16 @@
             [org.httpkit.server :as srv])
   (:gen-class))
 
+;; The :events refs exist for ordering, not for their values. Integrant halts
+;; in reverse dependency order, so the server stops accepting connections
+;; before the bus closes the streams out from under it, and the bus is running
+;; before any mutation can try to notify.
 (defn config []
-  {:invent/db {}
-   :invent/events {}
+  {:invent/events {}
+   :invent/db {:events (ig/ref :invent/events)}
    :invent/server {:port (Integer/parseInt (or (System/getenv "PORT") "8080"))
-                   :db (ig/ref :invent/db)}})
+                   :db (ig/ref :invent/db)
+                   :events (ig/ref :invent/events)}})
 
 (defmethod ig/init-key :invent/db [_ _]
   (db/init!)

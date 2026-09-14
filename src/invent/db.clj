@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [datahike.api :as d]
             [datahike-jdbc.core] ; registers the :jdbc backend with datahike
+            [invent.events :as events]
             [invent.schema :as schema]))
 
 (def max-name-length 200)
@@ -70,22 +71,30 @@
                (catch Exception _ (throw (ex-info "Bad quantity" {:type :invalid}))))]
     (max 0 q)))
 
+;; Each mutation announces itself here rather than in the route handlers, so a
+;; future mutation can't forget to. Validation throws before the transact, so
+;; a failed write never notifies.
+
 (defn create-item! [name quantity]
   (let [n (validate-name name)]
     (assert-unique! n)
     (d/transact @conn {:tx-data [{:item/name n
-                                  :item/quantity (clamp-quantity quantity)}]})))
+                                  :item/quantity (clamp-quantity quantity)}]})
+    (events/notify-change!)))
 
 (defn rename-item! [id name]
   (let [n (validate-name name)]
     (assert-unique! n id)
-    (d/transact @conn {:tx-data [[:db/add id :item/name n]]})))
+    (d/transact @conn {:tx-data [[:db/add id :item/name n]]})
+    (events/notify-change!)))
 
 (defn set-quantity! [id quantity]
-  (d/transact @conn {:tx-data [[:db/add id :item/quantity (clamp-quantity quantity)]]}))
+  (d/transact @conn {:tx-data [[:db/add id :item/quantity (clamp-quantity quantity)]]})
+  (events/notify-change!))
 
 (defn delete-item! [id]
-  (d/transact @conn {:tx-data [[:db/retractEntity id]]}))
+  (d/transact @conn {:tx-data [[:db/retractEntity id]]})
+  (events/notify-change!))
 
 ;; --- Search / filtering ---
 

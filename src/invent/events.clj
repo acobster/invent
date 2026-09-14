@@ -1,27 +1,17 @@
 (ns invent.events
-  "Global SSE event bus. Every connected client parks an open datastar
-   generator here; database writes push a freshly rendered #items region to
-   all of them."
-  (:require [invent.db :as db]
-            [invent.ui :as ui]
-            [starfederation.datastar.clojure.api :as d*]))
+  "Notification fanout for the SSE streams. Deliberately knows nothing about
+   items, HTML or the database: a client's view depends on its own $q/$flt
+   signals, which only that client knows, so the server announces that data
+   moved and each client re-fetches /items for itself."
+  (:require [clojure.data.json :as json]
+            [starfederation.datastar.clojure.api :as d*])
+  (:import [java.util.concurrent Executors ScheduledExecutorService TimeUnit]))
+
+(def heartbeat-seconds 10)
 
 (defonce ^:private subscriptions (atom #{}))
-
-;; --- Lifecycle ---
-
-(defn start-events! []
-  (reset! subscriptions #{})
-  :ok)
-
-(defn halt-events!
-  "Close every open stream. reset-vals! so a subscribe! racing with shutdown
-   can't leave a generator open but unreachable."
-  []
-  (doseq [gen (first (reset-vals! subscriptions #{}))]
-    (try (d*/close-sse! gen)
-         (catch Throwable _)))
-  :ok)
+(defonce ^:private revision (atom 0))
+(defonce ^:private heartbeat (atom nil))
 
 ;; --- Subscription management ---
 
@@ -36,13 +26,13 @@
 (defn subscription-count []
   (count @subscriptions))
 
-;; --- Broadcasting ---
+;; --- Fanout ---
 
-(defn broadcast!
+(defn- broadcast!
   "Apply f to every subscribed generator, dropping the ones that are gone.
-   The datastar generator swallows send failures and returns false rather
-   than throwing, so a falsey return is the signal to prune. The stream's
-   on-close handler is the authoritative unsubscribe; this is a backstop for
+   A datastar generator swallows send failures and returns false rather than
+   throwing, so a falsey return is the signal to prune. The stream's on-close
+   handler is the authoritative unsubscribe; this is the backstop for
    connections that die between broadcasts."
   [f]
   (doseq [gen @subscriptions]
@@ -54,21 +44,47 @@
                      false))
       (unsubscribe! gen))))
 
-(defn items-html
-  "The #items region with no search or filter applied. Broadcasts are rendered
-   once and shared by every client, so a client with an active q/flt has its
-   view replaced by the unfiltered list on the next write."
-  []
-  (ui/render (ui/items-region (db/items) {} false)))
+(defn- broadcast-signals! [m]
+  (broadcast! #(d*/patch-signals! % (json/write-str m))))
 
-(defn send-snapshot!
-  "Push the current items to one client, for use when its stream opens."
+;; --- Public API ---
+
+(defn notify-change!
+  "Tell every client the data moved. They decide what to re-fetch."
+  []
+  (broadcast-signals! {:_rev (swap! revision inc)}))
+
+(defn send-hello!
+  "Sent to one client as its stream opens: the current revision plus a
+   liveness token. If the client's _rev differs from ours it resyncs itself."
   [gen]
-  (d*/patch-elements! gen (items-html)))
+  (d*/patch-signals! gen (json/write-str {:_rev @revision :_up true})))
 
-(defn broadcast-database-change!
-  "After any database write, patch the current items into every open client.
-   Rendered once for all subscribers."
-  []
-  (let [html (items-html)]
-    (broadcast! #(d*/patch-elements! % html))))
+;; --- Lifecycle ---
+
+(defn start-events! []
+  (reset! subscriptions #{})
+  ;; Seed from the clock so a restart always yields a revision no client has
+  ;; seen; that is what makes every reconnect resync after the server comes
+  ;; back up.
+  (reset! revision (System/currentTimeMillis))
+  (let [exec (Executors/newSingleThreadScheduledExecutor)]
+    (.scheduleAtFixedRate exec
+                          #(try (broadcast-signals! {:_up true})
+                                (catch Throwable _ nil))
+                          heartbeat-seconds
+                          heartbeat-seconds
+                          TimeUnit/SECONDS)
+    (reset! heartbeat exec))
+  :ok)
+
+(defn halt-events! []
+  (when-let [^ScheduledExecutorService exec @heartbeat]
+    (.shutdownNow exec)
+    (reset! heartbeat nil))
+  ;; reset-vals! so a subscribe! racing with shutdown can't leave a generator
+  ;; open but unreachable
+  (doseq [gen (first (reset-vals! subscriptions #{}))]
+    (try (d*/close-sse! gen)
+         (catch Throwable _)))
+  :ok)

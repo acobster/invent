@@ -1,356 +1,384 @@
 # SSE-Based Concurrent Reads Implementation Plan
 
 ## Overview
-This document outlines the implementation plan for Server-Sent Events (SSE) support to enable real-time data synchronization across multiple client sessions.
 
-## Requirements (from REQUIREMENTS.md)
+Server-Sent Events so that a change made on one device shows up passively on
+every other device.
+
+## Requirements (from REQUIREMENTS.md, "Architecture")
+
 - Set up an SSE stream on page load so clients receive updates in near real-time
-- We need eventual consistency, not hard latency guarantees
-- Stream connection should survive app restarts
+- Eventual consistency, not hard latency guarantees
+- The stream connection should survive app restarts
 - When disconnected, clients should poll to try to reconnect
+- Use Datastar **sparingly**; keep JavaScript light; no new dependencies
+
+That last one is a design constraint, not a footnote. The target is **zero
+lines of hand-written JavaScript**.
 
 ## Current State Analysis
 
 ### Existing Infrastructure
-1. **Datahike** - Provides database access via `@conn` atom in `invent.db`
-2. **http-kit server** - Already used for handling HTTP requests; supports SSE natively
-3. **integrant** - Used for lifecycle management of app components
-4. **datastar http-kit adapter** - Handles Datastar's SSE-based interactions
+1. **Datahike** — database access via the `@conn` atom in `invent.db`
+2. **http-kit** — already serving; supports SSE natively
+3. **integrant** — lifecycle management
+4. **Datastar http-kit adapter** — `->sse-response`, generators, patch helpers
+5. **`GET /items`** — already re-renders the `#items` region *using the
+   requesting client's own `$q`/`$flt` signals*. This endpoint is the pivot the
+   whole design turns on.
 
-### What's Missing
-- A global event bus/stream to broadcast database changes to all connected clients
-- Client-side code to connect to SSE and process incoming updates
-- Mechanism to track and notify clients of data changes
+---
+
+## The core design decision
+
+The obvious design — "on a write, render the item list and push the HTML to
+everyone" — does not work here, and it's worth being explicit about why before
+the steps.
+
+Each client's view is a function of **(database state, that client's `$q` and
+`$flt` signals)**. Those signals live in the browser and change as the user
+types. A broadcast originating inside client A's request has no idea what
+client B is currently searching for. So pushing rendered HTML to everyone means
+picking *one* rendering, and every client whose filter disagrees with it gets
+their view silently replaced by the wrong list.
+
+The fix is to stop pushing state and start pushing **notifications**:
+
+> The server broadcasts "the data changed, revision N". Each client responds by
+> calling `@get('/items')` — which already renders correctly for that client,
+> because the request carries that client's signals.
+
+This costs one extra round trip per client per change, which is irrelevant at
+this scale, and buys three things:
+
+1. **Correct per-client filtering.** Nobody's search gets clobbered.
+2. **No new rendering code.** `/items` is reused verbatim.
+3. **A dependency-free event bus.** The bus no longer needs `invent.db` or
+   `invent.ui` — it just fans out. That in turn removes the dependency cycle
+   that blocked putting the notify call in `db.clj` (see Step 2).
+
+### Resulting namespace layering
+
+```
+invent.events   -> (datastar api only)      pure fanout + heartbeat
+invent.db       -> invent.events            notifies after each transact
+invent.ui       -> (nothing internal)
+invent.routes   -> invent.db, invent.events, invent.ui
+invent.main     -> integrant wiring
+```
+
+No cycles; `events` sits at the bottom of the graph.
+
+### Datastar facts this design relies on
+
+All verified against the bundled `resources/public/js/datastar.js`, not assumed:
+
+| Capability | Evidence in the bundle |
+|---|---|
+| `data-on-signal-patch` exists | plugin `name:"on-signal-patch"` |
+| It can fire on *one* signal only | companion attribute `data-on-signal-patch-filter`, taking `{include, exclude}` regexes |
+| It won't self-trigger | plugin holds a reentrancy guard around the handler |
+| `data-on-interval__duration.20s` | plugin `on-interval` reads the `duration` modifier (default 1000ms) |
+| SSE auto-retries with backoff | `retry:"auto"`, `retryInterval:1000`, `retryScaler:2`, `retryMaxWait:30000`, `retryMaxCount:10` |
+| Signals named `_foo` stay client-side | default outgoing `filterSignals` is `exclude: /(^\|\.)_/` |
+
+Two consequences worth internalizing:
+
+- **Datastar already implements the exponential-backoff reconnect** the old
+  plan hand-wrote (1s, doubling, capped at 30s). We do not write that code.
+  Its only gap is `retryMaxCount: 10` — roughly three minutes — after which it
+  gives up. Step 4 covers that gap with a watchdog.
+- **Signals prefixed with `_` are never sent to the server**, so the
+  bookkeeping signals below cost nothing on every subsequent request.
+
+---
 
 ## Implementation Steps
 
 ---
 
-### Step 1: Create Event Bus Component (New: `invent/events.clj`)
+### Step 1: Event bus — `invent/events.clj`
 
-**Purpose**: Manage event broadcasting and client subscriptions
+**Status: implemented, needs revising to drop the `db`/`ui` dependencies.**
 
-#### Architecture: Simple Agent-based Event Bus
-
-```clojure
-(ns invent.events)
-
-(defonce event-bus (atom {:subscriptions #{} :last-tx 0}))
-
-;; Lifecycle management
-(start-events!)
-(halt-events!)
-
-;; Subscription management
-(subscribe! [gen])     ; Add a new SSE generator to subscriptions
-(unsubscribe! [gen])   ; Remove on disconnect
-
-;; Event broadcasting
-(broadcast-event! [{:keys [type data]}])
-```
-
----
-
-### Step 2: Hook into Database Transactions
-
-**Purpose**: Detect when data changes occur and broadcast to subscribers
-
-#### Wrap Datahike transact calls with broadcasting
-
-When any of the mutation functions (`create-item!`, `rename-item!`, `set-quantity!`, `delete-item!`) complete a transaction, they call `broadcast-database-change!` which:
-1. Fetches current items from DB
-2. Broadcasts them to all SSE subscribers
-
-#### Changes Required in `invent/routes.clj`
-
-The broadcast call goes in the route handlers, **not** in `db.clj`. `events`
-requires `db` (to read items) and `ui` (to render them), so a
-`broadcast-database-change!` call inside `db.clj` would make `db` require
-`events` and create a `db -> events -> db` cycle, which Clojure rejects.
-`db.clj` stays untouched.
-
-Each handler broadcasts after a successful mutation:
+Pure fanout. No knowledge of items, HTML, or the database.
 
 ```clojure
-(defn create-item [req]
-  (sse req
-       (fn [gen sigs]
-         (let [name (str/trim (str (get sigs "newName")))]
-           (if (str/blank? name)
-             (patch-items! gen (view-opts sigs))
-             (try
-               (db/create-item! name 1)
-               (events/broadcast-database-change!)
-               (patch-items! gen (view-opts sigs))
-               (catch Exception e
-                 (if-let [msg (expected-error e)]
-                   (patch! gen (ui/new-row-error msg))
-                   (throw e)))))))))
-```
+(ns invent.events
+  (:require [clojure.data.json :as json]
+            [starfederation.datastar.clojure.api :as d*])
+  (:import [java.util.concurrent Executors TimeUnit]))
 
-Same pattern in the handlers for:
-- `rename-item`
-- `set-quantity`
-- `delete-item`
+(defonce ^:private subscriptions (atom #{}))
+(defonce ^:private revision (atom 0))
+(defonce ^:private heartbeat (atom nil))
 
-Status: done — all four handlers already call `events/broadcast-database-change!`.
+;; --- Subscriptions ---
 
-#### Required functions in `invent/events.clj`:
+(defn subscribe!   [gen] (swap! subscriptions conj gen) nil)
+(defn unsubscribe! [gen] (swap! subscriptions disj gen) nil)
+(defn subscription-count [] (count @subscriptions))
 
-```clojure
-(defn broadcast-database-change!
-  "After any database write, patch the current items into every open client.
-   Rendered once for all subscribers."
+;; --- Fanout ---
+
+(defn- broadcast!
+  "Apply f to every subscribed generator, dropping the ones that are gone.
+   A datastar generator swallows send failures and returns false rather than
+   throwing, so a falsey return is the signal to prune. The stream's on-close
+   handler is the authoritative unsubscribe; this is the backstop for
+   connections that die between broadcasts."
+  [f]
+  (doseq [gen @subscriptions]
+    (when-not (try (f gen)
+                   (catch Throwable _ false))
+      (unsubscribe! gen))))
+
+(defn- broadcast-signals! [m]
+  (broadcast! #(d*/patch-signals! % (json/write-str m))))
+
+;; --- Public API ---
+
+(defn notify-change!
+  "Tell every client the data moved. They decide what to re-fetch."
   []
-  (let [html (items-html)]
-    (broadcast! #(d*/patch-elements! % html))))
+  (broadcast-signals! {:_rev (swap! revision inc)}))
+
+(defn send-hello!
+  "Sent to one client as its stream opens: current revision plus a liveness
+   token. If the client's _rev differs from ours it will resync itself."
+  [gen]
+  (d*/patch-signals! gen (json/write-str {:_rev @revision :_up true})))
+
+;; --- Lifecycle ---
+
+(defn start-events! []
+  (reset! subscriptions #{})
+  ;; Seed from the clock so a server restart always yields a revision the
+  ;; clients have not seen, which makes every reconnect resync. This is what
+  ;; satisfies "the stream should survive app restarts".
+  (reset! revision (System/currentTimeMillis))
+  (let [exec (Executors/newSingleThreadScheduledExecutor)]
+    (.scheduleAtFixedRate exec
+                          #(try (broadcast-signals! {:_up true})
+                                (catch Throwable _ nil))
+                          10 10 TimeUnit/SECONDS)
+    (reset! heartbeat exec))
+  :ok)
+
+(defn halt-events! []
+  (when-let [^java.util.concurrent.ExecutorService exec @heartbeat]
+    (.shutdownNow exec)
+    (reset! heartbeat nil))
+  ;; reset-vals! so a subscribe! racing with shutdown can't leave a generator
+  ;; open but unreachable
+  (doseq [gen (first (reset-vals! subscriptions #{}))]
+    (try (d*/close-sse! gen) (catch Throwable _)))
+  :ok)
 ```
 
-Note the generator is a datastar SSE generator, not a raw writer: send with
-`d*/patch-elements!` / `d*/patch-signals!` and close with `d*/close-sse!`.
-There is no `.write` / `.flush` / `.close` on it.
+The 10-second heartbeat earns its place three times over: it drives the
+client-side watchdog in Step 4, it keeps idle SSE connections from being
+reaped by proxies, and — because http-kit only discovers a dead peer on
+write — it is what actually prunes disconnected clients from the set.
 
 ---
 
-### Step 3: Create SSE Endpoint (New Route)
+### Step 2: Notify on write — `invent/db.clj`
 
-**Purpose**: Establish SSE connection from clients
+Now that `events` depends on nothing internal, the notify call can live at the
+single choke point where data actually changes, with no cycle. Add it to each
+mutation, after a successful transact:
 
-#### Routes Added:
 ```clojure
-;; GET /events - Server-Sent Events stream
-(GET "/events" req (sse-events req))
+(defn create-item! [name quantity]
+  (let [n (validate-name name)]
+    (assert-unique! n)
+    (d/transact @conn {:tx-data [{:item/name n
+                                  :item/quantity (clamp-quantity quantity)}]})
+    (events/notify-change!)))
 ```
 
-#### Implementation:
+Same for `rename-item!`, `set-quantity!`, `delete-item!`. Validation failures
+throw before the transact, so a failed write never notifies.
+
+**Also remove the four existing `events/broadcast-database-change!` calls from
+`routes.clj`** — they are superseded by this, and leaving both in place would
+double-notify.
+
+Putting this in `db.clj` rather than in each handler means a future mutation
+cannot forget to announce itself.
+
+---
+
+### Step 3: The stream endpoint — `invent/routes.clj`
 
 ```clojure
-(ns invent.routes)
-
-(defn sse-events [req]
-  "Returns SSE response that broadcasts database updates"
+(defn sse-events
+  "Long-lived notification stream. Subscribes for the life of the connection
+   and then stays open; all traffic after the hello is broadcast-driven."
+  [req]
   (d*hk/->sse-response
    req
    {d*hk/on-open
     (fn [gen]
-      ;; Subscribe this connection to the event bus
       (events/subscribe! gen)
-      
-      (try
-        ;; Send initial data snapshot as first message
-        (send-initial-snapshot gen)
-        
-        ;; Keep connection open - events arrive via broadcast
-        
-        (finally
-          (events/unsubscribe! gen))))))
+      (events/send-hello! gen))
 
-(defn send-initial-snapshot [gen]
-  "Send current items and any pending updates"
-  (let [items (db/items)]
-    (events/broadcast-event!
-     {:type "initial"
-      :data {:items items}})))
+    d*hk/on-close
+    (fn [gen _status]
+      (events/unsubscribe! gen))}))
 ```
+
+Route: `(GET "/events" req (sse-events req))`
+
+Two mistakes to avoid here, both of which the previous draft made:
+
+- **Don't reuse the existing `sse` helper.** It closes the generator in a
+  `finally`, which is correct for request/response endpoints and fatal for a
+  stream that must stay open.
+- **Don't unsubscribe in a `try`/`finally` inside `on-open`.** `on-open`
+  returns as soon as the hello is sent, so the subscription would be dropped
+  immediately and the client would never receive a single broadcast.
+  `on-close` is the authoritative hook; the adapter calls it with
+  `(gen status-code)`.
+
+Note this endpoint sends no HTML and reads no items. It is pure plumbing.
 
 ---
 
-### Step 4: Client-Side SSE Handler
+### Step 4: Client wiring — `invent/ui.clj`
 
-**Purpose**: Connect to SSE stream, process incoming events, update UI
+No new JavaScript file, and no changes to `datastar.js`. The entire client is
+five attributes on `<body>`:
 
-#### Implementation Location:
-Add JavaScript to `resources/public/js/datastar.js` or separate SSE file
-
-#### Required Features:
-
-1. **SSE Connection Management**
-
-```javascript
-class EventSourceManager {
-  constructor() {
-    this.eventSource = null;
-    this.reconnectDelay = 1000; // Start at 1 second
-    this.maxReconnectDelay = 30000; // Cap at 30 seconds
-  }
-
-  connect() {
-    const es = new EventSource('/events');
-    
-    es.onmessage = (e) => this.handleMessage(e);
-    es.onerror = () => this.handleError();
-    
-    this.eventSource = es;
-  }
-
-  handleMessage(event) {
-    const data = JSON.parse(event.data);
-    switch(data.type) {
-      case 'initial':
-        this.updateUIWithItems(data.data.items);
-        break;
-      case 'update':
-        // Re-render items with updated data
-        this.updateUIWithItems(data.data.items);
-        break;
-    }
-  }
-
-  handleError() {
-    // Schedule reconnection with exponential backoff
-    setTimeout(() => this.connect(), this.reconnectDelay);
-    if (this.reconnectDelay < this.maxReconnectDelay) {
-      this.reconnectDelay *= 2; // Exponential backoff
-    }
-  }
-
-  updateUIWithItems(items) {
-    // Use Datastar to patch items into DOM
-    // Could trigger Datastar's @get('/items') or directly update signals
-  }
-
-  disconnect() {
-    if (this.eventSource) {
-      this.eventSource.close();
-      this.eventSource = null;
-    }
-  }
-
-  reconnectRequired() {
-    // Returns true if SSE is disconnected and should try to reconnect
-    return !this.eventSource || 
-           this.eventSource.readyState !== EventSource.OPEN;
-  }
-}
-
-// Global instance
-window.inventoryEvents = new EventSourceManager();
+```clojure
+[:body {"data-signals" "{q: '', flt: '', _rev: 0, _up: false}"
+        "data-on-load" "@get('/events')"
+        "data-on-signal-patch" "@get('/items')"
+        "data-on-signal-patch-filter" "{include: /^_rev$/}"
+        "data-on-interval__duration.20s" "$_up ? ($_up = false) : @get('/events')"}]
 ```
 
-2. **Auto-reconnect on Page Load**
+Line by line:
 
-```javascript
-document.addEventListener('DOMContentLoaded', () => {
-  window.inventoryEvents.connect();
-});
+- **`data-on-load`** opens the stream on page load. Requirement satisfied
+  directly.
+- **`data-on-signal-patch` + `-filter`** re-fetch the item list, but *only*
+  when `_rev` changes. The filter is what makes this safe: without it, every
+  optimistic local signal write (`$qty3++`) would trigger a refetch, and the
+  refetch's own patches would trigger another — an infinite loop. Scoping to
+  `_rev` means only a server notification can start a refresh.
+- **`data-on-interval`** is the reconnect watchdog, and it is a token bucket,
+  not a poll of the server. Each tick either consumes the liveness token the
+  heartbeat set (`$_up = false`) or, finding none, concludes the stream is
+  dead and re-opens it. Detection latency is at most 20s against a 10s
+  heartbeat, comfortably inside "eventual consistency".
+
+Together these cover the reconnect requirement in layers: Datastar's own
+backoff handles the first ~3 minutes of an outage, and the watchdog keeps
+retrying indefinitely after Datastar has given up — which is the case that a
+long restart or a laptop resuming from sleep actually hits.
+
+#### Optional refinement: don't clobber an in-progress edit
+
+Any design that re-renders the whole `#items` region can overwrite a row the
+user is typing in. If that turns out to be annoying in practice, guard the
+refresh:
+
+```clojure
+"data-on-signal-patch" "document.activeElement?.tagName !== 'INPUT' && @get('/items')"
 ```
 
-3. **Integrate with Existing Datastar Signals**
-- Update `$items` signal when incoming data arrives
-- Trigger Datastar's `@patch('/items')` to refresh UI
+The user then lags one update behind until they blur, which is a fair trade and
+still eventually consistent. Recommend shipping without this first and adding
+it only if the problem shows up — two people editing the same list at the same
+second is rare in a family inventory app.
 
 ---
 
-### Step 5: Integrate with Integrant Lifecycle
+### Step 5: Integrant wiring — `invent/main.clj`
 
-**Changes in `invent/main.clj`**:
+The `:invent/events` component already exists. Two ordering fixes:
 
 ```clojure
 (defn config []
-  {:invent/db {}
-   :invent/events {}  ; NEW
-   :invent/server {:port (Integer/parseInt (or (System/getenv "PORT") "8080"))
-                   :db (ig/ref :invent/db)}})
-
-(defmethod ig/init-key :invent/events [_ _]
-  (events/start-events!))
-
-(defmethod ig/halt-key! :invent/events [_ _]
-  (events/halt-events!))
+  {:invent/events {}
+   :invent/db     {:events (ig/ref :invent/events)}
+   :invent/server {:port   (Integer/parseInt (or (System/getenv "PORT") "8080"))
+                   :db     (ig/ref :invent/db)
+                   :events (ig/ref :invent/events)}})
 ```
 
----
-
-### Step 6: Handle Reconnection Logic
-
-#### Client-Side Considerations:
-
-**When page reloads**: SSE connection is lost, then reconnects. The initial `type: "initial"` event provides fresh data snapshot.
-
-**When server restarts**: Same as above - client reconnects and receives full state refresh.
-
-**Eventual Consistency Pattern**:
-- Clients always trust the UI shows current state
-- incoming updates replace local items list entirely
-- Optimistic updates (button clicks) happen before server confirmation
-- When update comes from SSE, it may show slightly different state than optimistic UI - this is expected and handles eventual consistency
+The refs exist for *ordering*, not for the values. Integrant halts in reverse
+dependency order, so this guarantees the server stops accepting connections
+before the bus closes the streams out from under it, and that the bus is
+running before any mutation can try to notify.
 
 ---
 
-## Technical Decisions & Tradeoffs
+### Step 6: Reconnection semantics
 
-### 1. Approach: Wrapper Functions vs Polling
-**Chosen**: Wrap mutation functions to call broadcast after transact
+What happens in each case, given the above:
 
-**Rationale**:
-- Datahike does not have a watch/watcher API for transactions
-- Clojure's `add-watch` only works on atoms, not Datahike database state
-- Simple, explicit approach - each mutation calls `broadcast-database-change!`
-- No background polling needed - events trigger on actual changes
+| Event | Behavior |
+|---|---|
+| Page load | `data-on-load` opens the stream; server-rendered HTML is already current, `_rev` matches, so no redundant refetch |
+| Another client writes | `_rev` bumps → filtered signal-patch fires → `@get('/items')` renders with *this* client's filters |
+| Server restart | Datastar reconnects on its own backoff. `revision` was reseeded from the clock, so the hello carries an unseen `_rev` → every client resyncs automatically |
+| Outage > ~3 min | Datastar exhausts `retryMaxCount` and stops; the 20s watchdog notices the missing heartbeat and re-opens the stream, and keeps doing so indefinitely |
+| Client closes tab | `on-close` unsubscribes; the heartbeat prunes anything that slips through |
+| Write fails validation | Throws before transact, so no notification is sent |
 
-### 2. Full vs Incremental Updates
-**Chosen**: Send full items list on every event
-
-**Rationale**:
-- Simpler client logic (no delta calculations)
-- Items list is small (<100 items expected)
-- Reduces bugs from partial updates
-- Can optimize later if performance issues arise
-
-### 3. SSE vs WebSocket
-**Chosen**: SSE (Server-Sent Events)
-
-**Rationale**:
-- Unidirectional (server to client) fits use case well
-- Native browser support via EventSource API
-- Simpler connection management than WebSockets
-- Works with http-kit's built-in SSE support
-
-### 4. Connection Survival Strategy
-**Chosen**: Client-side reconnection with exponential backoff
-
-**Rationale**:
-- App restarts don't break client functionality
-- Network interruptions handled gracefully
-- Exponential backoff prevents server flooding on reconnect storms
+**Known, benign redundancy:** the client that made the write receives its own
+notification and re-fetches, on top of the `patch-items!` it already got in its
+response. It is idempotent and cheap. Suppressing it would require
+request-scoped identity on the bus, which is not worth the complexity at this
+scale.
 
 ---
 
-## Implementation Order (Priority)
+## What this replaces
 
-1. **Create `invent/events.clj`** - Event bus infrastructure
-2. **Modified transaction functions in `invent/db.clj`** - Add broadcast calls after transactions
-3. **Add `/events` route in `invent/routes.clj`** - SSE endpoint
-4. **Client-side JavaScript** - Add SSE connection and handler
-5. **Wire events into Integrant lifecycle** - Start/stop properly
+The previous draft of this plan specified, and this revision deliberately drops:
 
----
-
-## Testing Strategy
-
-### Manual Test Cases:
-1. Open two browser tabs to the app
-2. Add item in tab A → verify shows immediately in tab B
-3. Modify quantity in tab A → verify updates in tab B
-4. Restart server → test reconnection works
-5. Close one tab while other makes changes → verify tab B gets updates
-
-### Performance Considerations:
-- Monitor event bus memory usage with many simultaneous connections
-- Test with 10+ concurrent clients to verify scalability
-- Each broadcast sends full items list - acceptable for small item counts
+- **A JSON event protocol** (`{:type "initial"|"update" :data {...}}`) — nothing
+  consumes JSON anymore; the bus sends one signal.
+- **A hand-written `EventSourceManager` class** with manual `EventSource`
+  handling and hand-rolled exponential backoff — Datastar ships all of this,
+  and hand-writing it contradicts "keep JavaScript light".
+- **`broadcast-event!` / `send-initial-snapshot` / `format-sse-message`** —
+  raw SSE framing written against `.write`/`.flush`, which the datastar
+  generator does not implement.
+- **Broadcasting rendered HTML** — the filter-clobber problem described at the
+  top.
 
 ---
 
 ## Files to Create/Modify
 
-### New Files:
-- `src/invent/events.clj` - Event bus and broadcast logic
-- `resources/public/js/sse.js` or modify existing JS file - Client SSE handler
+| File | Change |
+|---|---|
+| `src/invent/events.clj` | Revise: drop `db`/`ui` deps, add revision + heartbeat |
+| `src/invent/db.clj` | Add `events/notify-change!` to the four mutations |
+| `src/invent/routes.clj` | Add `sse-events` + `GET /events`; **remove** the four existing broadcast calls |
+| `src/invent/ui.clj` | Five attributes on `<body>` |
+| `src/invent/main.clj` | Integrant refs for shutdown ordering |
 
-### Modified Files:
-- `src/invent/db.clj` - Add broadcast calls after transactions
-- `src/invent/routes.clj` - Add `/events` route
-- `src/invent/main.clj` - Wire events into Integrant lifecycle
+No new JavaScript file. No new dependencies.
 
 ---
+
+## Testing Strategy
+
+Per REQUIREMENTS.md, no automated tests this phase. Manual cases:
+
+1. Two tabs open; add an item in A → appears in B within a second.
+2. Change a quantity in A → updates in B.
+3. **Filter isolation:** type a search in B that excludes the item A is about
+   to add, then add it in A. B's filtered view must stay filtered. This is the
+   case the old design got wrong.
+4. Restart the server → both tabs recover on their own and show current data.
+5. Kill the server, wait five minutes, restart → tabs still recover, via the
+   watchdog rather than Datastar's backoff.
+6. Close one tab while the other writes → no errors; `subscription-count`
+   drops to 1.

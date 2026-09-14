@@ -127,7 +127,21 @@
       [:title "Inventory"]
       [:link {:rel "stylesheet" :href "/css/style.css"}]
       [:script {:type "module" :src "/js/datastar.js"}]]
-     [:body {"data-signals" "{q: '', flt: ''}"}
+     ;; Live updates. _rev and _up are server-owned bookkeeping; the leading
+     ;; underscore keeps datastar from sending them back on every request.
+     ;;   data-init            opens the stream on page load
+     ;;   on-signal-patch      re-renders using THIS client's q/flt, and the
+     ;;                        filter scopes it to _rev so local optimistic
+     ;;                        writes ($qty3++) can't trigger a refetch loop
+     ;;   on-interval          reconnect watchdog: each tick spends the token
+     ;;                        the 10s heartbeat set, or reopens a dead stream.
+     ;;                        Covers the gap after datastar's own retry gives
+     ;;                        up (retryMaxCount 10, roughly 3 minutes).
+     [:body {"data-signals" "{q: '', flt: '', _rev: 0, _up: false}"
+             "data-init" "@get('/events')"
+             "data-on-signal-patch" "@get('/items')"
+             "data-on-signal-patch-filter" "{include: /^_rev$/}"
+             "data-on-interval__duration.20s" "$_up ? ($_up = false) : @get('/events')"}
       (flash-closed)
       [:main (items-region items {} false)]
       [:footer.bar
