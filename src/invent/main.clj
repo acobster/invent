@@ -7,11 +7,6 @@
             [org.httpkit.server :as srv])
   (:gen-class))
 
-(defn config []
-  {:invent/db {}
-   :invent/server {:port (Integer/parseInt (or (System/getenv "PORT") "8080"))
-                   :db (ig/ref :invent/db)}})
-
 (defmethod ig/init-key :invent/db [_ _]
   (db/init!)
   db/conn)
@@ -34,23 +29,28 @@
 
 (defonce system (atom nil))
 
-(defn start! []
+(defn start! [{:keys [port]}]
   (when-not @system
-    (reset! system (ig/init (config))))
+    (let [config {:invent/db {}
+                  :invent/server
+                  {:port (or port (Integer/parseInt (System/getenv "PORT")) 8080)
+                   :db (ig/ref :invent/db)}}]
+      (reset! system (ig/init config))))
   @system)
 
-(defn stop! []
+(defn stop! [_]
   (when-let [s @system]
     (ig/halt! s)
     (reset! system nil))
   :stopped)
 
-(defn restart! []
-  (stop!)
-  (start!))
+(defn restart! [config]
+  (stop! config)
+  (start! config))
 
 (comment
   (restart!)
+  (restart! {:port 21012})
   ,)
 
 (defn -main [& _args]
