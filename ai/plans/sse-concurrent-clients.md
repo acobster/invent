@@ -33,13 +33,6 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
 #### Architecture: Simple Agent-based Event Bus
 
 ```clojure
-;; Use an agent to maintain:
-;; - subscriptions: #{sse-generators}
-;; - last-tx-id: Long  (Datahike tracks transaction IDs)
-```
-
-#### Required Functions:
-```clojure
 (ns invent.events)
 
 (defonce event-bus (atom {:subscriptions #{} :last-tx 0}))
@@ -62,42 +55,36 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
 
 **Purpose**: Detect when data changes occur and broadcast to subscribers
 
-#### Approach A: Wrap Datahike transact calls
-```clojure
-(ns invent.db)
+#### Wrap Datahike transact calls with broadcasting
 
-(defn transact-with-broadcast! [tx-data]
-  (d/transact @conn {:tx-data tx-data})
-  ;; Get new transaction ID and broadcast!
-  (broadcast-db-change!))
+When any of the mutation functions (`create-item!`, `rename-item!`, `set-quantity!`, `delete-item!`) complete a transaction, they call `broadcast-database-change!` which:
+1. Fetches current items from DB
+2. Broadcasts them to all SSE subscribers
+
+#### Changes Required in `invent/db.clj`
+
+All mutation functions should trigger broadcast after successful transaction.
+
+```clojure
+(defn create-item! [name quantity]
+  (let [n (validate-name name)]
+    (assert-unique! n)
+    (d/transact @conn {:tx-data [{:item/name n
+                                  :item/quantity (clamp-quantity quantity)}])
+    ;; Trigger broadcast after successful transaction
+    (broadcast-database-change!)))
 ```
 
-#### Approach B: Periodic Polling with Datahike History
+Similar changes for:
+- `rename-item!`
+- `set-quantity!`
+- `delete-item!`
+
+#### Required functions in `invent/events.clj`:
+
 ```clojure
-;; Run a background process that:
-1. Gets current max transaction ID from Datahike
-2. Compares to last-seen ID
-3. If changed, broadcasts update event and updates last-seen ID
-
-(defn start-poller! []
-  (future
-    (while true
-      (Thread/sleep 500) ; poll every 500ms
-      (check-and-broadcast!))))
-```
-
-**Recommendation**: Polling with periodic item re-query.
-- We can't hook into Datahike transactions directly
-- Instead, run a background task that periodically calls `(db/items)` and compares to the last known state
-
-#### Required Functions:
-```clojure
-(defn start-change-poller!
-  "Starts background task to poll for database changes"
-  [])
-
-(defn stop-change-poller!
-  "Stops the change polling task"
+(defn broadcast-database-change! []
+  "After any database write, notify all subscribers with current items"
   [])
 ```
 
@@ -114,6 +101,7 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
 ```
 
 #### Implementation:
+
 ```clojure
 (ns invent.routes)
 
@@ -131,11 +119,9 @@ This document outlines the implementation plan for Server-Sent Events (SSE) supp
         (send-initial-snapshot gen)
         
         ;; Keep connection open - events arrive via broadcast
-        ;; Connection closes when client disconnects or app restarts
-        (catch Throwable t
-          (.println System/err (str "SSE error: " (.getMessage t)))
-          (finally
-            (events/unsubscribe! gen))))))})
+        
+        (finally
+          (events/unsubscribe! gen))))))
 
 (defn send-initial-snapshot [gen]
   "Send current items and any pending updates"
@@ -157,6 +143,7 @@ Add JavaScript to `resources/public/js/datastar.js` or separate SSE file
 #### Required Features:
 
 1. **SSE Connection Management**
+
 ```javascript
 class EventSourceManager {
   constructor() {
@@ -219,6 +206,7 @@ window.inventoryEvents = new EventSourceManager();
 ```
 
 2. **Auto-reconnect on Page Load**
+
 ```javascript
 document.addEventListener('DOMContentLoaded', () => {
   window.inventoryEvents.connect();
@@ -231,40 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 ---
 
-### Step 5: Modify Transaction Functions
-
-**Purpose**: Broadcast updates after database modifications
-
-#### Changes Required in `invent/db.clj`:
-
-```clojure
-(defn create-item! [name quantity]
-  (let [n (validate-name name)]
-    (assert-unique! n)
-    (d/transact @conn {:tx-data [{:item/name n
-                                  :item/quantity (clamp-quantity quantity)}]})
-    ;; Trigger broadcast after successful transaction
-    (broadcast-database-change!)))
-
-;; Similar changes for:
-;; - rename-item!
-;; - set-quantity!
-;; - delete-item!
-```
-
-#### Broadcast Function:
-```clojure
-(defn broadcast-database-change! []
-  "After any database write, notify all subscribers"
-  (let [items (db/items)]
-    (events/broadcast-event!
-     {:type "update"
-      :data {:items items}})))
-```
-
----
-
-### Step 6: Integrate with Integrant Lifecycle
+### Step 5: Integrate with Integrant Lifecycle
 
 **Changes in `invent/main.clj`**:
 
@@ -276,17 +231,15 @@ document.addEventListener('DOMContentLoaded', () => {
                    :db (ig/ref :invent/db)}})
 
 (defmethod ig/init-key :invent/events [_ _]
-  (events/start-events!)
-  (events/start-change-poller!))
+  (events/start-events!))
 
 (defmethod ig/halt-key! :invent/events [_ _]
-  (events/stop-change-poller!)
   (events/halt-events!))
 ```
 
 ---
 
-### Step 7: Handle Reconnection Logic
+### Step 6: Handle Reconnection Logic
 
 #### Client-Side Considerations:
 
@@ -304,11 +257,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
 ## Technical Decisions & Tradeoffs
 
-### 1. Polling vs Watch-based Approach
-**Chosen**: Polling with configurable interval (500ms default)
+### 1. Approach: Wrapper Functions vs Polling
+**Chosen**: Wrap mutation functions to call broadcast after transact
 
 **Rationale**:
-- 500ms poll interval provides acceptable latency for this use case
+- Datahike does not have a watch/watcher API for transactions
+- Clojure's `add-watch` only works on atoms, not Datahike database state
+- Simple, explicit approach - each mutation calls `broadcast-database-change!`
+- No background polling needed - events trigger on actual changes
 
 ### 2. Full vs Incremental Updates
 **Chosen**: Send full items list on every event
@@ -341,11 +297,10 @@ document.addEventListener('DOMContentLoaded', () => {
 ## Implementation Order (Priority)
 
 1. **Create `invent/events.clj`** - Event bus infrastructure
-2. **Add change poller in `invent/db.clj`** - Detect and broadcast changes
+2. **Modified transaction functions in `invent/db.clj`** - Add broadcast calls after transactions
 3. **Add `/events` route in `invent/routes.clj`** - SSE endpoint
 4. **Client-side JavaScript** - Add SSE connection and handler
 5. **Wire events into Integrant lifecycle** - Start/stop properly
-6. **Add tests** (Phase 2 per REQUIREMENTS.md) - Verify behavior
 
 ---
 
@@ -361,17 +316,7 @@ document.addEventListener('DOMContentLoaded', () => {
 ### Performance Considerations:
 - Monitor event bus memory usage with many simultaneous connections
 - Test with 10+ concurrent clients to verify scalability
-- Adjust polling interval based on observed latency requirements
-
----
-
-## Future Enhancements
-
-1. **Message batching**: Combine multiple rapid changes into single broadcast
-2. **Delta updates**: Send only changed items, not full list
-3. **Client-side caching**: Cache locally between SSE disconnections
-4. **Compression**: Enable gzip compression for large item lists
-5. **Health monitoring**: Add metrics for active connections, event frequency
+- Each broadcast sends full items list - acceptable for small item counts
 
 ---
 
@@ -387,10 +332,3 @@ document.addEventListener('DOMContentLoaded', () => {
 - `src/invent/main.clj` - Wire events into Integrant lifecycle
 
 ---
-
-## Configuration
-
-Consider adding environment variable for poll interval:
-```
-DB_EVENT_POLL_MS=500  ; Default 500ms, adjust based on needs
-```
