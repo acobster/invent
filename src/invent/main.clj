@@ -2,12 +2,14 @@
   (:require [invent.logging] ; keep first: configures timbre before c3p0 loads
             [integrant.core :as ig]
             [invent.db :as db]
+            [invent.events :as events]
             [invent.routes :as routes]
             [org.httpkit.server :as srv])
   (:gen-class))
 
 (defn config []
   {:invent/db {}
+   :invent/events {}
    :invent/server {:port (Integer/parseInt (or (System/getenv "PORT") "8080"))
                    :db (ig/ref :invent/db)}})
 
@@ -17,6 +19,12 @@
 
 (defmethod ig/halt-key! :invent/db [_ _]
   (db/release!))
+
+(defmethod ig/init-key :invent/events [_ _]
+  (events/start-events!))
+
+(defmethod ig/halt-key! :invent/events [_ _]
+  (events/halt-events!))
 
 (defmethod ig/init-key :invent/server [_ {:keys [port]}]
   (let [server (srv/run-server routes/app {:port port

@@ -4,6 +4,7 @@
             [compojure.core :refer [defroutes GET POST PATCH DELETE]]
             [compojure.route :as route]
             [invent.db :as db]
+            [invent.events :as events]
             [invent.ui :as ui]
             [ring.middleware.params :refer [wrap-params]]
             [starfederation.datastar.clojure.api :as d*]
@@ -76,6 +77,7 @@
              (patch-items! gen (view-opts sigs)) ; abandoned row: discard
              (try
                (db/create-item! name 1)
+               (events/broadcast-database-change!)
                (patch-items! gen (view-opts sigs))
                (catch Exception e
                  (if-let [msg (expected-error e)]
@@ -88,6 +90,7 @@
          (let [id (parse-id id)]
            (try
              (db/rename-item! id (get sigs (str "name" id)))
+             (events/broadcast-database-change!)
              (patch-items! gen (view-opts sigs))
              (catch Exception e
                (if-let [msg (expected-error e)]
@@ -101,6 +104,7 @@
          (let [id (parse-id id)]
            (try
              (db/set-quantity! id (get sigs (str "qty" id)))
+             (events/broadcast-database-change!)
              (catch Exception e
                (when-not (expected-error e) (throw e))))
            ;; re-render either way: reverts bad input, and hides rows that
@@ -118,6 +122,7 @@
   (sse req
        (fn [gen sigs]
          (db/delete-item! (parse-id id))
+         (events/broadcast-database-change!)
          (patch! gen (ui/modal-closed))
          (patch-items! gen (view-opts sigs)))))
 

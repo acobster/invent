@@ -61,32 +61,54 @@ When any of the mutation functions (`create-item!`, `rename-item!`, `set-quantit
 1. Fetches current items from DB
 2. Broadcasts them to all SSE subscribers
 
-#### Changes Required in `invent/db.clj`
+#### Changes Required in `invent/routes.clj`
 
-All mutation functions should trigger broadcast after successful transaction.
+The broadcast call goes in the route handlers, **not** in `db.clj`. `events`
+requires `db` (to read items) and `ui` (to render them), so a
+`broadcast-database-change!` call inside `db.clj` would make `db` require
+`events` and create a `db -> events -> db` cycle, which Clojure rejects.
+`db.clj` stays untouched.
+
+Each handler broadcasts after a successful mutation:
 
 ```clojure
-(defn create-item! [name quantity]
-  (let [n (validate-name name)]
-    (assert-unique! n)
-    (d/transact @conn {:tx-data [{:item/name n
-                                  :item/quantity (clamp-quantity quantity)}])
-    ;; Trigger broadcast after successful transaction
-    (broadcast-database-change!)))
+(defn create-item [req]
+  (sse req
+       (fn [gen sigs]
+         (let [name (str/trim (str (get sigs "newName")))]
+           (if (str/blank? name)
+             (patch-items! gen (view-opts sigs))
+             (try
+               (db/create-item! name 1)
+               (events/broadcast-database-change!)
+               (patch-items! gen (view-opts sigs))
+               (catch Exception e
+                 (if-let [msg (expected-error e)]
+                   (patch! gen (ui/new-row-error msg))
+                   (throw e)))))))))
 ```
 
-Similar changes for:
-- `rename-item!`
-- `set-quantity!`
-- `delete-item!`
+Same pattern in the handlers for:
+- `rename-item`
+- `set-quantity`
+- `delete-item`
+
+Status: done — all four handlers already call `events/broadcast-database-change!`.
 
 #### Required functions in `invent/events.clj`:
 
 ```clojure
-(defn broadcast-database-change! []
-  "After any database write, notify all subscribers with current items"
-  [])
+(defn broadcast-database-change!
+  "After any database write, patch the current items into every open client.
+   Rendered once for all subscribers."
+  []
+  (let [html (items-html)]
+    (broadcast! #(d*/patch-elements! % html))))
 ```
+
+Note the generator is a datastar SSE generator, not a raw writer: send with
+`d*/patch-elements!` / `d*/patch-signals!` and close with `d*/close-sse!`.
+There is no `.write` / `.flush` / `.close` on it.
 
 ---
 
