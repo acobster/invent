@@ -44,38 +44,22 @@
                        "data-on:click" (format "@get('/items/%d/delete-confirm')" id)} "×"]
       (when error [:div.row-error error])])))
 
-(defn new-row []
-  [:div.row {:id "new-row" "data-signals" "{newName: ''}"}
-   ;; the autofocus attribute only applies at page load; data-effect runs
-   ;; when the patched-in element initializes, so it focuses on insertion
-   [:input.name {:type "text" :placeholder "Item name"
-                 "data-bind:new-name" ""
-                 "data-effect" "el.focus()"
-                 "data-on:blur" "@post('/items')"
-                 "data-on:keydown" "evt.key === 'Enter' && el.blur()"}]
-   [:div#new-row-error]])
-
-(defn new-row-error [msg]
-  [:div#new-row-error [:div.row-error msg]])
-
 (defn items-region
-  "The #items element: header, optional blank new-item row, item rows or
-   an empty state. Patched wholesale by every mutation endpoint."
-  [items {:keys [q flt]} new-row?]
+  "The #items element: header and item rows or an empty state. Patched
+   wholesale by every mutation endpoint."
+  [items {:keys [q flt]}]
   [:div#items
    [:div.head [:span "ITEM NAME"] [:span "QUANTITY"]]
-   (when new-row? (new-row))
    (if (seq items)
      (map row items)
-     (when-not new-row?
-       [:div.empty
-        [:p (if (str/blank? q)
-              "no items"
-              (str "no items found matching \"" (str/trim q) "\""))]
-        (when-not (and (str/blank? q) (str/blank? flt))
-          [:button.big {:type "button"
-                        "data-on:click" "$q = ''; $flt = ''; @get('/items')"}
-           "CLEAR FILTERS"])]))])
+     [:div.empty
+      [:p (if (str/blank? q)
+            "no items"
+            (str "no items found matching \"" (str/trim q) "\""))]
+      (when-not (and (str/blank? q) (str/blank? flt))
+        [:button.big {:type "button"
+                      "data-on:click" "$q = ''; $flt = ''; @get('/items')"}
+         "CLEAR FILTERS"])])])
 
 ;; --- Modal & flash ---
 
@@ -151,19 +135,23 @@
     [:html {:lang "en"}
      [:head
       [:meta {:charset "utf-8"}]
-      [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
+      [:meta {:name "viewport" :content "width=device-width"}]
       [:title "Inventory"]
       [:link {:rel "stylesheet" :href "/css/style.css"}]
       [:script {:type "module" :src "/js/datastar.js"}]]
-     [:body {"data-signals" "{q: '', flt: ''}"}
+     ;; cid identifies this page load so a mutation's broadcast can skip the
+     ;; window that made it (it renders from its own response instead)
+     [:body {"data-signals" (format "{q: '', flt: '', cid: '%s'}" (random-uuid))}
       (updates-stream)
       (sync-listener)
       (flash-closed)
-      [:main (items-region items {} false)]
+      [:main (items-region items {})]
       [:footer.bar
-       [:div.actions
-        [:button.big {:type "button" "data-on:click" "@get('/items/new-row')"} "ADD"]
-        [:div.spacer]
+       ;; a form so Enter in the search box and the ADD button share one
+       ;; handler (datastar auto-prevents native form submission); adds
+       ;; whatever is in the search box, no-op when it's blank
+       [:form.actions {"data-on:submit" "$q.trim() && @post('/items')"}
+        [:button.big {:type "submit"} "ADD"]
         [:input.search {:type "search" :placeholder "SEARCH..."
                         "data-bind:q" ""
                         "data-on:input__debounce.300ms" "@get('/items')"}]

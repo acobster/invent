@@ -40,12 +40,18 @@ view, and we reuse the existing render path unchanged.
      Covers silently-dead connections after device sleep (e-ink tablet):
      reload refreshes both the data and the stream. No heartbeat needed.
 
-4. **Broadcast trigger** (main.clj)
-   - `d/listen` on the datahike conn in `:invent/db` init → `broadcast-sync!`
-     on every transaction. No per-handler calls; originator gets a redundant
-     idempotent refetch, which is fine (eventual consistency).
-   - `:invent/db` halt: unlisten + `stream/close-all!` so http-kit's stop
-     doesn't wait on open channels.
+4. **Broadcast trigger** (routes)
+   - ~~`d/listen` on the datahike conn~~ REVISED: broadcasting to the
+     originator raced its own mutation response — the `_sync` went out during
+     the transaction, before the response cleared `q`, so the originating
+     window refetched with stale signals and rendered a filtered list.
+   - Instead: each page load gets a server-rendered `cid` signal (uuid);
+     `/updates` registers the connection under its cid; mutation handlers
+     call `broadcast-sync!` explicitly after a successful write, passing
+     their request's cid, and the broadcast skips that client. Explicit
+     calls also avoid datahike's listener thread (no dynamic-binding games).
+   - `:invent/db` halt: `stream/close-all!` so http-kit's stop doesn't wait
+     on open channels.
 
 ## Known limitations (accepted)
 

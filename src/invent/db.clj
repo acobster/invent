@@ -48,6 +48,12 @@
     (when (:item/name e)
       {:id (:db/id e) :name (:item/name e) :quantity (:item/quantity e)})))
 
+(defn item-by-name
+  "Case-insensitive lookup by name."
+  [n]
+  (let [lc (str/lower-case n)]
+    (first (filter #(= lc (str/lower-case (:name %))) (items)))))
+
 (defn- validate-name [n]
   (let [n (str/trim (str n))]
     (cond

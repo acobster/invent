@@ -1,6 +1,5 @@
 (ns invent.main
   (:require [invent.logging] ; keep first: configures timbre before c3p0 loads
-            [datahike.api :as d]
             [integrant.core :as ig]
             [invent.db :as db]
             [invent.routes :as routes]
@@ -15,13 +14,9 @@
 
 (defmethod ig/init-key :invent/db [_ _]
   (db/init!)
-  ;; any successful transaction notifies connected SSE clients
-  (d/listen @db/conn ::broadcast (fn [_report] (stream/broadcast-sync!)))
   db/conn)
 
-(defmethod ig/halt-key! :invent/db [_ conn]
-  (when-let [c @conn]
-    (d/unlisten c ::broadcast))
+(defmethod ig/halt-key! :invent/db [_ _]
   (stream/close-all!)
   (db/release!))
 

@@ -28,7 +28,7 @@ The main section of the UI is a table listing what the user has and their quanti
 
 Each number in the QUANTITY column appears in a form input. These are type=number, step=1, min=0, with increment and decrement buttons on either side. The x deletes the row (confirm before deleting).
 
-The ADD ITEM button adds a row at the top for the user to fill in. It should auto-focus the text input upon insertion into the DOM. The new items saves on blur with a default quantity of 1.
+The ADD ITEM button adds an item with the name of whatever is in the SEARCH box. ADD ITEM with nothing in SEARCH is a no-op. The new item is created with a default quantity of 1. However, you can write "xN" or "Nx" at the end to create it with a quantity of N.
 
 Entering text in the SEARCH input immediately begins filtering by case-insensitive substring, with Levenshtein distance from ITEM NAME as a fallback. Debounce by 300ms. The [x] button to the right of the SEARCH box clears the search term.
 
