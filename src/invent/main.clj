@@ -33,7 +33,7 @@
   (when-not @system
     (let [config {:invent/db {}
                   :invent/server
-                  {:port (or port (Integer/parseInt (System/getenv "PORT")) 8080)
+                  {:port (Integer/parseInt (or port (System/getenv "PORT") "8080"))
                    :db (ig/ref :invent/db)}}]
       (reset! system (ig/init config))))
   @system)
@@ -49,7 +49,7 @@
   (start! config))
 
 (comment
-  (restart!)
+  (restart! nil)
   (restart! {:port 21012})
   ,)
 
